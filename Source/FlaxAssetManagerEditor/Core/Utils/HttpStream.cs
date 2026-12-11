@@ -51,6 +51,42 @@ namespace FlaxAssetManager.Core.Utils
         public const long MaxPreviewBytes = 64L * 1024L * 1024L;
 
         /// <summary>
+        /// A file read that asks for its leading bytes and stops there, and answers with the HTTP status as
+        /// data rather than as an exception. See <see cref="ReadPrefixAsync"/>.
+        /// </summary>
+        public readonly struct PrefixReadResult
+        {
+            public readonly byte[] Bytes;
+            public readonly int Length;
+            public readonly HttpStatusCode Status;
+
+            /// <summary>True when the host refused for rate limiting (403/429) rather than for the file.</summary>
+            public readonly bool RateLimited;
+
+            /// <summary>
+            /// The size of the whole object, when the host answered a Range with the total it is serving a
+            /// piece of. Null when the host ignored the range or did not say: the caller's own idea of the
+            /// size stays authoritative in that case.
+            /// </summary>
+            public readonly long? TotalBytes;
+
+            public PrefixReadResult(byte[] bytes, int length, HttpStatusCode status, bool rateLimited, long? totalBytes = null)
+            {
+                Bytes = bytes;
+                Length = length;
+                Status = status;
+                RateLimited = rateLimited;
+                TotalBytes = totalBytes;
+            }
+
+            /// <summary>True when the host served the body.</summary>
+            public bool Ok => (int)Status >= 200 && (int)Status < 300;
+
+            /// <summary>True when the host says there is nothing at this URL.</summary>
+            public bool NotFound => Status == HttpStatusCode.NotFound;
+        }
+
+        /// <summary>
         /// Attempts per request, counting the first. Small on purpose: Refresh fans out over all
         /// sources, and a source that is really down should fail fast enough that the window stays
         /// responsive.
@@ -123,6 +159,52 @@ namespace FlaxAssetManager.Core.Utils
         }
 
         /// <summary>
+        /// Reads at most <paramref name="maxBytes"/> from the head of a URL, with a conditional Range
+        /// request, and hands the HTTP status back as data instead of throwing on a refusal.
+        /// <para>
+        /// This is the read a catalog of remote files needs. To identify a file it wants its first bytes, and
+        /// a repository of assets is hundreds or thousands of files, so a probe that downloaded each one in
+        /// full to read a 128-byte header would cost the host the entire repository. The request asks for the
+        /// prefix and the copy stops at the ceiling whatever the host decides to send, so a server that
+        /// ignores <c>Range</c> costs <paramref name="maxBytes"/> rather than its whole body.
+        /// </para>
+        /// <para>
+        /// The status is part of the answer because a 404 <b>is</b> the answer to the question being asked -
+        /// "does this URL serve a file?" - and a rate limit is a different answer from a missing file, which
+        /// is the difference between telling a user to wait a few minutes and telling them the path is not in
+        /// the repository. Transient failures still retry, by the same rule as every other read here.
+        /// </para>
+        /// </summary>
+        public static async Task<PrefixReadResult> ReadPrefixAsync(HttpClient client, string url, int maxBytes, CancellationToken ct = default)
+        {
+            using (var response = await SendWithRetryAsync(client, url, null, ct, maxBytes))
+            {
+                var status = response.StatusCode;
+                var limited = status == HttpStatusCode.Forbidden || (int)status == 429;
+                if (!response.IsSuccessStatusCode)
+                    return new PrefixReadResult(null, 0, status, limited);
+
+                using (var content = await response.Content.ReadAsStreamAsync())
+                {
+                    // A 206 says "this is byte 0-N of M": M is the size of the thing the URL really serves,
+                    // which is not always the size a listing claimed for it (a Git LFS pointer is 130 bytes
+                    // in git and megabytes here).
+                    var total = response.Content.Headers.ContentRange?.Length;
+
+                    var buffer = new byte[maxBytes];
+                    var got = 0;
+                    while (got < buffer.Length)
+                    {
+                        var read = await content.ReadAsync(buffer, got, buffer.Length - got, ct);
+                        if (read <= 0)
+                            break;
+                        got += read;
+                    }
+                    return new PrefixReadResult(buffer, got, status, limited, total);
+                }
+            }
+        }
+        /// <summary>
         /// Downloads a byte body (preview image, preview audio) with a hard ceiling.
         /// </summary>
         public static async Task<byte[]> DownloadBytesAsync(HttpClient client, string url, long maxBytes, CancellationToken ct = default)
@@ -167,7 +249,7 @@ namespace FlaxAssetManager.Core.Utils
         /// one, and Refresh iterates over every source.
         /// </para>
         /// </summary>
-        private static async Task<HttpResponseMessage> SendWithRetryAsync(HttpClient client, string url, string ifNoneMatch, CancellationToken ct)
+        private static async Task<HttpResponseMessage> SendWithRetryAsync(HttpClient client, string url, string ifNoneMatch, CancellationToken ct, int? prefixBytes = null)
         {
             for (int attempt = 1; ; attempt++)
             {
@@ -178,6 +260,11 @@ namespace FlaxAssetManager.Core.Utils
                 {
                     using (var request = new HttpRequestMessage(HttpMethod.Get, url))
                     {
+                        // A prefix read asks for the head of the file. A host that does not implement Range
+                        // answers with the whole body, which the caller's copy loop bounds anyway, so the
+                        // request is a courtesy to the host rather than the safety of the read.
+                        if (prefixBytes.HasValue && prefixBytes.Value > 0)
+                            request.Headers.Range = new RangeHeaderValue(0, prefixBytes.Value - 1);
                         if (!string.IsNullOrWhiteSpace(ifNoneMatch))
                         {
                             // Send back the validator the host gave us. `Headers.ETag.ToString()` renders a

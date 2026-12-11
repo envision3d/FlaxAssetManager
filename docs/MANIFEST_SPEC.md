@@ -46,7 +46,7 @@ No auth headers, no zip indirection, no merging. Failure of one source does not 
 | Source stable id | `sourceId` | string | **yes** | Machine key used as part of install identity (`sourceId+packId` key into `.installed.json`). Should be reverse-DNS `com.example.community`. Changing it orphans prior installs. |
 | Source version | `sourceVersion` | string | no | Informational source revision (e.g. `"1.0.0"`). Not used for update badges (badges use per-pack `version`). |
 | Homepage | `homepageUrl` | string | no | Link shown in future detail pane. |
-| Upstream source site | `website` | string | no | Canonical site of the **original source** of what this manifest catalogues — for attribution and reference (e.g. `"https://texturehaven.com"`). A mirror/scraper manifest puts the mirror in `homepageUrl` and the party that made the assets here. Not validated, never used for fetching, and not a trust boundary (trust is the source URL — see D12); copy it into your credits where the license requires attribution. Same top-level field for pack and index manifests. |
+| Upstream source site | `website` | string | no | Canonical site of the **original source** of what this manifest catalogues — for attribution and reference (e.g. `"https://example.com"`). A mirror/scraper manifest puts the mirror in `homepageUrl` and the party that made the assets here. Not validated, never used for fetching, and not a trust boundary (trust is the source URL — see D12); copy it into your credits where the license requires attribution. Same top-level field for pack and index manifests. |
 | Description | `description` | string | no | Short blurb shown in details. |
 | Packs | `assets` | `PackEntry[]` | **yes** | Non-empty array. `assets` name is historical (means *packs*) — not files. |
 
@@ -125,6 +125,12 @@ No auth headers, no zip indirection, no merging. Failure of one source does not 
 | `Audio` | `.wav,.ogg,.mp3,.flac` | Content |
 | `Shader` | `.hlsl,.shader,.ush` | Content |
 | `MaterialTextures` | image extensions only (`.png,.jpg,.jpeg,.tga,.bmp,.dds,.hdr,.exr,.psd,.tif,.tiff`) | Content (source images for auto-built PBR materials) |
+
+**A built engine asset is `.flax`, whatever its `type` says.** A Material, a Texture, a Model, a Shader and an
+AnimationGraph all ship as the engine's own asset file — the extension cannot distinguish them, so `type` is
+what does, and a `.flax` entry is legitimate for every type except `Script` (`.cs` only, never `.flax`) and
+`MaterialTextures` (source images by definition — that type exists precisely to make the plugin build the
+material). The extension rows above describe the *source* files an author may publish alongside them.
 
 Note: shader source lives as content, not under `Source/`, to respect `ContentFolder.CanHaveScripts`.
 
@@ -522,3 +528,72 @@ An index installs nothing, caches nothing as content, and writes nothing to `.in
 
 **Display count.** The source picker (`ComboBox`) shows the number of items that source's list shows: `entries[]` length for an index, `assets[]` length for a pack manifest (`FlaxAssetManagerWindow.OnFetchedMainThread`, the same `IsIndex` branch `AssetSourceManager` uses for its fetch log). An index with 15 entries reads `Master index (15)` next to a list headed `Linked sources (15)`.
 
+---
+
+## Generating a manifest (`Plugins → Flax Manifest Generator`)
+
+The plugin can write a manifest as well as read one: point it at a public **GitHub** repository and it lists
+that repository's Flax assets, identifies each one, groups them into packs and emits the JSON above. The
+rationale and the rejected alternatives are in `docs/DECISIONS.md` D20; what an author needs from this section
+is what the output is guaranteed to contain — and what it will never contain.
+
+**Every entry was read through the URL it publishes.** Before an entry is written, the generator issues a
+ranged GET (`bytes=0-127`) against the exact URL that will appear in the manifest, and identifies the file
+from the bytes that come back: a `.flax` file's type is the asset-type name the engine stores in its header
+(storage version 8 or newer; an older file is refused with that reason, not guessed from its name), and a
+source file's type comes from an extension this plugin knows. So a published URL resolves and an entry's
+`type` matches its bytes — neither is inferred from a path, a folder name, or the git listing.
+
+**Every URL names a commit.** The repository and ref are resolved once to a commit SHA and each URL is built
+from it, on `raw.githubusercontent.com` — or, for a repository stored with **Git LFS**, on GitHub's LFS media
+host, which the generator uses only after confirming that host serves real content where the raw host served
+a pointer (a pointer would download as a text file and fail the install far from its cause). No branch ever
+appears in a generated URL: the manifest carries a `version`, and branch drift would let one version describe
+different bytes.
+
+**Nothing is dropped silently.** Every file the scan does not catalogue gets a one-line reason (repository
+plumbing, an extension that is not an asset, a type the format has no bucket for, derived import data, a type
+from a newer engine, a folder outside the requested one), shown grouped and counted in the window and written
+per-file to the log.
+
+**What a generated manifest contains:** `sourceName` / `sourceId` (default `owner/repo`) / `sourceVersion`,
+`description`, `homepageUrl`, `author`, and per pack a name and category derived from its grouping, `version`,
+`tags` (including the commit and the repository license when GitHub reports a usable one), `licenseUrl`, and
+`files[]` with `url`, `path` (relative to the pack folder it landed in) and `type` — **no `sha256`**: the
+generator has read a prefix of each file, not the file, and writing a checksum it cannot have computed is
+worse than writing none (D11).
+
+**How many packs there are is the author's choice, one of four.** *Repository folder* (the default) makes one
+pack per top-level folder of the scanned folder, keeping the grouping the author of the repository chose. *Asset
+type* puts every material in one pack and every model in another. *One pack* makes the whole scan a single
+all-or-nothing entry. *Each asset* makes one entry per asset so a user can take one thing and leave the rest:
+the maps of one material - same folder, same name once the PBR role token is removed - are one entry, because a
+lone roughness map is neither installable nor a material, while each resolution tier stays its own entry
+(`brick_2k` and `brick_4k` are separate downloads), and a built asset joins the entry of the maps named after it
+(`Rock.flax` and `Rock_Normal.png` are one thing). A pack's `path` values are relative to the folder the pack
+stands for, so a per-asset pack holds its file bare, while a one-pack entry keeps the repository's folders
+inside itself.
+
+**What it never contains:** `pluginProject` or `archivePack` packs (the generator emits `assetPack` only — it
+publishes the assets a repository holds, it does not re-point at repositories or zips), `variants[]`, or any
+file from outside the folder it was asked to scan and outside build/VCS folders (`Binaries/`, `Cache/`, …).
+
+**Loose images become `MaterialTextures` only under one condition:** the file name carries a recognisable PBR
+role *and* the folder holds no built asset. That is the condition under which installing the images builds a
+material rather than dropping textures next to a material that already uses them. The role is the **rightmost**
+role token in the name (`metal_plate_roughness_4k` is a roughness map — a role word can sit in the set's own
+name), and a qualifier attached to it (`nor_dx`, `nor_gl`, `normal_directx`: one map written per graphics API)
+goes with the role rather than naming a different asset. Both matter beyond the type: the same token decides which
+maps of one material are catalogued together when the author groups by *each asset*.
+
+**Limits an author should know:** up to 2,000 files are read per scan (the manifest stops and says so), 6
+requests are in flight, a tree listing is capped at 16 MiB and repository metadata at 4 MiB, and the document
+itself must stay under the plugin's manifest fetch ceiling (8 MiB) — the window refuses to write a manifest
+the plugin could not load back. GitHub's unauthenticated rate limit applies to the listing, so a second scan
+within the same hour can be refused.
+
+The file is written to `Content/FlaxAssetManager/manifests/<sourceId>.json` in the **open project** (never
+inside an installed pack's folder, which uninstall pruning owns). From there it is an ordinary manifest: add
+its URL as a source, or — to try it before publishing — use **Add as local source**, which registers that
+project-relative path and fetches it, so installing your own pack is a click. Publishing (uploading the file
+somewhere a plain HTTPS URL reaches it) is deliberately outside the plugin.

@@ -49,7 +49,12 @@ Thumbs.db
 # and must never be vendored into it.
 /example_manifests/
 /manifests/
-/tools/
+/tools/*
+# The generator harness is source, not generated catalog data: it is the check that the manifest the
+# generator writes is a manifest this plugin accepts (D20), so it is tracked. `/tools/*` rather than
+# `/tools/` because git cannot re-include a file under an excluded directory.
+!/tools/manifest-gen-harness/
+!/tools/manifest-gen-harness/*.csproj
 
 # The compatibility probe project is checked in on purpose (see compat/README.md). The generic
 # *.csproj rule above is for the files Flax generates, so re-allow this one and keep its output out.

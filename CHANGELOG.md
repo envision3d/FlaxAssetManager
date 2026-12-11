@@ -9,6 +9,69 @@ All notable changes to **FlaxAssetManager** are documented here. The format foll
 
 ### Added
 
+* **Generate a manifest from a GitHub repository** — `Plugins → Flax Manifest Generator`, or the **Generate from
+  GitHub** button in the browser window: paste a repository URL (or `owner/repo`, or a `…/tree/<ref>/<folder>`
+  link), and the plugin lists the repository's Flax assets, reads each one to find out what it is, and writes a
+  manifest you can publish. It is the writing half of a plugin that could only read them until now, and
+  hand-writing `files[]` is the part of publishing a pack that people skip. The rule it is built on: **an entry
+  is written only for bytes the generator has read through the URL it is about to publish** — a ranged GET of
+  the first 128 bytes of every candidate, so one request proves the URL resolves *and* that the file is what the
+  entry claims. Every published URL is pinned to a **commit SHA**, never a branch, so a manifest's `version`
+  keeps describing the same bytes. A `.flax` file's type comes from its own header (the engine records the type
+  name from storage version 8 up; older files are refused with that reason, not guessed from the file name), and
+  anything else is typed only by an extension this plugin knows — unknown engine types are refused **with a
+  named reason** (`no file type for a particle emitter`, `derived import data`, `a type newer than this build
+  knows`), never filed under a best guess. **Git LFS is resolved at generation time**: a Flax repo on GitHub is
+  often LFS-stored, and `raw.githubusercontent.com` answers those files with a ~130-byte pointer, so the
+  generator detects the pointer, re-reads GitHub's LFS media host, and publishes that URL only when it answers
+  with real content (the size then comes from `Content-Range`, not from the git tree). **Nothing is skipped
+  quietly**: each file left out gets a reason, and the window shows them grouped and counted — that list is how
+  you decide whether the catalogue is complete — with the full per-file detail in the log. A `.png` becomes
+  `MaterialTextures` rather than `Texture` only when its name carries a PBR role *and* its folder holds no built
+  asset, which is exactly the condition under which installing it builds a material. Group by **repository
+  folder** (the author's own grouping), **asset type**, **one pack**, or **each asset**; optional name / id / version / license
+  overrides; loose images, audio, models, shaders and `.cs` sources are only scanned when **Include asset
+  sources** is on, and a catalogue containing `.cs` says so, because those install as code. The JSON is written
+  to `Content/FlaxAssetManager/manifests/`, beside the plugin's own settings — not inside a pack folder, where
+  uninstall pruning would eat it — and refused if it exceeds the plugin's own manifest fetch ceiling, because a
+  manifest this plugin cannot fetch is not a manifest. Then **Copy JSON**, or **Add as local source**, which
+  registers the project-relative path and fetches it so you can install your own pack before publishing
+  anything. Uploading the file is left to you: publishing needs credentials, and credentials are a non-goal.
+  Bounds: 16 MiB on a tree listing, 4 MiB on repository metadata, 2,000 files read, 6 requests in flight.
+  See `docs/DECISIONS.md` D20. **Tested:** `tools/manifest-gen-harness`, a plain .NET harness that links the
+  plugin's compatibility assembly so the checks run the **real** `ValidateManifest` rather than a copy of the
+  rules — 194 offline assertions, 0 failures — plus live scans of a public repository: a whole-repository scan
+  catalogued 130 assets (27 Texture / 48 Material / 16 Model / 39 Shader) with some served from the LFS host,
+  and a folder-scoped scan with sources and per-type grouping catalogued 93 files including 7 `Script` files,
+  flagged `installs code`, with every spot-checked URL downloading as the asset type its entry claims. Both
+  build gates clean: the compat build against the 1.13.7012 editor assembly with `-warnaserror` (0 warnings),
+  and the engine's own builder on a host project (`Flax.Build -build`) — the one that compiles the way the
+  editor's script build does, and which caught an `error CS1069` the compat project happily accepted.
+  **Not verified:** that the window was opened and clicked through in a running editor — the layout compiles
+  against the official editor assembly but is unobserved.
+* **`Each asset` grouping — one entry per asset** — a fourth answer to "how do these files become packs", for a
+  repository whose users want *one* thing rather than a curated set: every asset becomes its own installable
+  entry, so the list reads like a catalogue and installing a model does not drag the audio in with it. The unit is
+  the **asset, not the file**, and that is the whole design decision: the maps of one material (`brick_albedo`,
+  `brick_normal`, `brick_rough` — same folder, same name once the role token is stripped) stay **one** entry,
+  because a lone roughness map is neither installable nor a material, while each resolution tier stays **its
+  own** entry (`brick_2k`, `brick_4k`) — that is the split users actually want to choose between — and a built
+  `.flax` joins the entry of the maps named after it (`Rock.flax` and `Rock_Normal.png` are one thing). Two maps
+  differing only in case are one asset, while a name keeps the author's casing and a pack id carries its folder
+  (`Rocks_Rock`, `Wood_thumb`), so the file every repository repeats (`thumb.flax`) cannot show up as two rows
+  both named `thumb`; where names do repeat, the entry says which folder (`thumb (Wood)`). Each pack's `path` is
+  measured from its own asset's folder, so a per-asset pack holds its file bare rather than repeating the
+  repository's folders inside itself. **243 offline assertions, 0 failures**: the stem rules
+  (`Rock_BaseColor_4k` → `Rock_4k`, `normal.png` → the folder's one unnamed set, `brick.png` → a set of one), a
+  10-file catalogue collapsing to 6 entries, tiers staying apart, paths staying bare, ids unique and readable,
+  the category column reading `Materials` / `Textures` — and the other three groupings unmoved by the same
+  catalogue. Negative controls: measure from the scan folder and **1** fails, naming the over-nested path;
+  drop the set rule and **3** fail, with 10 entries where 6 were asked for. The window's check now also asserts
+  the picker's four items map one-to-one onto the service's four groupings — delete the `Each asset` switch arm
+  and it reports **2 failed**, because "an option silently did the neighbouring thing" is the same class of bug
+  as the button that sat disabled. A live `--group=asset` scan of a large engine content folder (thousands of
+  blobs, LFS-backed content) produced 67 entries with **zero duplicate names** — the repeated ones separated only
+  by the folder suffix — and its spot-checked URLs downloaded as their entries claim.
 * **Seeding the source list** — two channels, one rule set: a **plugin** ships `seed_sources.json` next to
   its `.flaxproj`, and a **project** declares `seedSources` in its own `Settings.json`. Either way a fresh
   checkout opens with the manifest URLs registered instead of an empty picker that only **Add URL** fills.
@@ -120,6 +183,13 @@ All notable changes to **FlaxAssetManager** are documented here. The format foll
   hung `git pull` cannot land files after the operation has been reported over (D16).
 
 ### Changed
+
+* **The plugin's entries moved to a top-level `Plugins` menu.** `Tools → Flax Asset Manager` and
+  `Tools → Flax Manifest Generator` are now `Plugins → …`: `FlaxAssetManagerEditor` creates the
+  top-level menu on first load (`MainMenu.GetButton("Plugins") ?? AddButton`, the same get-or-add
+  `UIModule.AddMenuButton` uses, so an existing Plugins entry is reused, never duplicated) and both
+  buttons live under it. The Tools-menu machinery went with it: no separator to own, no 20-item view
+  cap to raise or hand back, and the hot-reload cleanup still finds the buttons by text.
 * **The window opens from `Tools`, not `Window`.** `Window → Flax Asset Manager` put a plugin entry among
   the engine's own window list, which is about the editor's layout (Content, Scene, Toolbox, layouts …);
   the manager is a tool that installs content, and `Tools` is where Flax puts the engine's own work
@@ -219,6 +289,85 @@ All notable changes to **FlaxAssetManager** are documented here. The format foll
   node's UVs input with the shared UV transform, so a normal map is tiled and offset like every texture.
 
 ### Fixed
+* **A texture set whose name contains a role word was read as the wrong material.** A QA pass over *real*
+  filenames — the PBR sets sitting in local Flax projects — rather than the invented `brick_*` names the rules had
+  been written against, found two defects in `MaterialRoleDetector`, one of them older than this release. The
+  detector took the **first** role token in the name, so `metal_plate_roughness_4k.jpg` matched `metal` (a
+  metalness token) at position 0 and was catalogued as a **Metallic** map: the generated material would wire that
+  roughness image into the Metalness input, and nothing downstream would look wrong. The same name broke the new
+  grouping too — the stem came out `plate_roughness_4k`, so one material's maps split across five entries, which
+  is precisely the single-map entry the set rule exists to prevent. The **rightmost** role token wins now,
+  because the conventions that name a set write `<set>_<role>_<tier>`: the role sits by the tier, while the set's
+  own name may contain a role word anywhere. The second defect: a qualifier hanging off a role survived removal,
+  so the per-API normal maps of one set (`nor_dx`, `nor_gl`, `normal_directx`) each got a stem of their own
+  (`dirt_dx_2k`, `dirt_gl_2k`) and split the set again; such qualifiers now go with the role, on the **tail** only,
+  because that is where every convention that carries one puts it and a set genuinely named `wall_gl` keeps its
+  name. **The offline run now totals 254 passed, 0 failed**, with rules for both conventions and the grouping
+  consequence (two materials in one folder → two entries, each holding a complete set); the shipped behaviour is
+  the negative control and reproduces **6 failures** naming every bad stem. Live is unchanged
+  (`FlaxEngine/FlaxEngine --folder=Content/Editor --sources`: 93 catalogued, identical per-type counts), and that
+  scan showed one merge worth naming: `IconsAtlas.flax` and its `IconsAtlas.psd` are one entry, because a built
+  asset and the source named after it are one thing.
+* **"Write manifest file" reported success and wrote nothing.** `GeneratedManifestStore.TryWrite` created the
+  `manifests` folder, filled in its out-parameters and returned `true` — and the `File.WriteAllText` call was simply
+  not there any more (it had been lost when the encoding argument was removed to fix a `CS1069`). So the button said
+  the manifest was written, enabled **Add as local source** and **Open file**, and the click that followed threw
+  `Could not find file …octocat.demo.json` out of `System.IO.FileInfo.get_Length()` inside `Window.OnMouseUp`. Two
+  changes, because the interesting failure was the *lie*, not the exception. `TryWrite` now writes, then **reads the
+  file back** — existence and the byte count on disk — and fails with a reason if either is wrong, so its contract
+  (`true` means "the manifest is at `fullPath`") is enforced by the code that makes the promise; and the status line
+  reports the size from that read-back count instead of opening a `FileInfo` on a path the UI only hopes exists. The
+  class is engine-free, so it is now covered in plain .NET (`OfflineGeneratedManifestStoreRules`): a temp project,
+  real writes, both path spellings resolving to the same file, one file left after a regenerate, no BOM, an oversize
+  document refused with nothing written, a `../../evil` source id unable to escape the project, and every refusal
+  checked to leave no file — **218 passed, 0 failed**. Negative control, the shipped bug itself (write commented out,
+  read-back guard disabled so it still returns `true`): **194 passed, 5 failed**, naming the missing path. Offline
+  rules go from 194 to 218 with this.
+* **The skip list's text printed over itself.** Under *Not catalogued*, each reason was one label holding two
+  lines — the reason and a few of the paths it covers — at a hand-written height of 30 pixels, which is shorter
+  than two lines of caption text. With clipping off (it was off so a path would not be cut at its folder), every row
+  drew past its box and into the row under it. The spacing written on the rows did nothing either, because
+  `VerticalPanel` stacks children by `Height + Spacing` and ignores the child's own `Margin`
+  (`VerticalPanel.cs:65`). Rows are now **one label per line** — the reason at full colour, its path samples
+  dimmed and indented under it — each at the height this UI's caption style already uses for every other caption
+  line, with `ClipText` on so a line that does not fit is cut instead of overlapping its neighbour. Sizing rows by
+  measuring their text was tried first and does not work from a callback that is not drawing: `Font.MeasureText`
+  answers with an unbounded size until the editor has rendered its font once (it returns `∞` for a single `"Ag"`
+  headless), and `Label.AutoHeight` gave these rows `∞` heights and `NaN` positions inside a scroll panel — a
+  height measured from an uninitialized font is a guess with an infinity in it. The window check asserts the rows
+  stack, that each is one line, and that the list is as tall as its rows: **158 passed, 0 failed**; back to the
+  two-lines-in-a-30px-box shape and it reports **132 passed, 6 failed** naming each row. Where a check cannot be
+  run in a headless session — whether text actually fits the font — it now logs that it skipped it.
+* **"Open repository" stayed greyed out until you had already scanned.** The button started disabled and the only
+  code that enabled it ran at the end of a scan — so on the frame you first saw the window it was dead, at the one
+  moment you most want to read the repository before publishing from it. It is now driven by the Repository field
+  itself: it enables the moment the text parses as a GitHub repository (bare `owner/repo`, a URL, or a
+  `/tree/<ref>/<folder>` link) and disables again when the field is cleared, independent of the scan — a browser
+  cannot disturb a running one. The button and the click share one parse, so it can never sit enabled over a field
+  the click would refuse. `FLAX_AM_GEN_LAYOUT=1` now asserts that pairing too (type `owner/repo` → enabled); with the
+  `TextChanged` hook removed the same run reports **114 passed, 2 failed**.
+* **The manifest generator opened as a blank window.** Every control was built, `Visible`, and had non-zero
+  bounds, and one of them was the problem: the skip-list panel carries an opaque background, and `Margin`'s
+  constructor is **`(left, right, top, bottom)`** (`Margin.cs:89`) while the window passed each y into the second
+  slot — so the panel's `Top` came from a `6` written as a right inset and it covered the entire client area.
+  The same dump showed the other two ways this API bites: a bottom-anchored control is placed at
+  `parentHeight + Offsets.Top` (a negative `Top`, not a `Bottom` inset — the hint label and the status bar were
+  off-screen at `y=1370`), and assigning `Offsets` squashes a `Height` set earlier in the initializer, which is why
+  the status bar arrived 0px tall. Layout order in that file is now `AnchorPreset` → `Offsets` → `Height`, and the
+  window is pinned by a check that reads the **control tree** rather than a screenshot
+  (`Core/Tests/GeneratorWindowLayoutTest.cs`, `FLAX_AM_GEN_LAYOUT=1`, runs headless): 111 passed, 0 failed — and
+  putting one `Margin` back the wrong way turns it into 87 passed / 24 failed, naming each covered control. A
+  `Visible` flag answers "is it there"; only the tree answers "is it on top of something else".
+* **A manifest this plugin wrote could not be read back.** Serializing the model classes produced
+  `"type": 5`: `FileAssetTypeConverter` had `CanWrite => false`, so the enum went out as a number — and
+  reading it failed with `Invalid FileAssetType: ''`, because the converter takes names and rejects numbers
+  by design (a manifest claiming `"type": "5"` has to fail, per the spec). `packType` had the mirror-image
+  defect: a plain `StringEnumConverter` writes `"AssetPack"` while the format — and every manifest in the
+  wild — says `"assetPack"`. Both stayed invisible while the plugin only ever *read* manifests; the manifest
+  generator is the first thing that writes one, and its harness round-trips the emitted document through the
+  plugin's own reader, so both are now fixed in the models — the `FileAssetType` converter writes the name,
+  and `PackType` uses the case-insensitive `StringEnumConverter` that emits camelCase. No released build ever
+  wrote a manifest, so there is nothing in the wild to migrate.
 * **The asset search box rebuilt the whole list on every keystroke, in a quadratic layout pass** — typing
   in *Search assets...* on a long source (1,046 packs / 6,564 files, 869 packs / 14,608 files) stalled the
   editor, and every other list change cost the same. `RebuildAssetList` disposed every row and built a new

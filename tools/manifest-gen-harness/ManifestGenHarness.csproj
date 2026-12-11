@@ -1,0 +1,64 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Standalone harness for the manifest generator.
+
+    It references the plugin's OWN compiled assembly (compat/FlaxAssetManager.Compat.csproj, the same
+    project CI compiles against an official Flax release) rather than re-linking copies of the sources,
+    and it needs no engine and no engine stubs at run time: the two things it exercises -
+    ManifestGeneratorService and AssetSourceManager.ValidateManifest - are pure JSON, strings and HTTP, so
+    nothing in the engine assembly is ever loaded. That is what makes the proof worth having: the same
+    validator that will later refuse a user's manifest is the one judging the manifest the generator wrote.
+
+    The live stage fetches a real repository over the network, so no repository is named here (AGENTS.md:
+    the plugin and its harnesses stay source-agnostic). Build the compat assembly first, then run this
+    project with the repository as its first argument and the long options folder= group= limit= out=
+    sources no-spot after the argument separator. The repository is anything the dialog accepts: owner/repo,
+    a github.com URL, or either with a /tree/ref tail. README.md spells the two commands out.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AssemblyName>ManifestGenHarness</AssemblyName>
+    <!-- The library it tests targets the engine's net10.0 (CI parity); this exe only has to run, and a
+         machine with only a newer runtime installed needs the roll-forward to start it. -->
+    <RollForward>LatestMajor</RollForward>
+    <RootNamespace>ManifestGenHarness</RootNamespace>
+    <NoWarn>CS1591</NoWarn>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../compat/FlaxAssetManager.Compat.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(EngineDir)/Source/Platforms/DotNet/Newtonsoft.Json.dll</HintPath>
+      <!-- Copied, not just referenced: the plugin assembly asks for this exact assembly at run time. -->
+      <Private>true</Private>
+    </Reference>
+
+    <!--
+      Copied for the same reason, and never executed. The types the harness calls are pure managed code,
+      but a plugin type that merely mentions an engine type in a field or a method signature has to have
+      that assembly resolvable, and a harness that dies with FileNotFound halfway through a live scan
+      proves nothing about the generator.
+    -->
+    <Reference Include="FlaxEngine.CSharp">
+      <HintPath>$(EngineDir)/Binaries/Editor/Win64/Development/FlaxEngine.CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

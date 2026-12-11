@@ -79,8 +79,10 @@ namespace FlaxAssetManager.Core.Models
             throw new JsonSerializationException($"Requested value '{text}' was not found.");
         }
 
-        public override bool CanWrite => false;
-
+        // This converter writes as well as reads. Leaving the write to Json.NET's default enum handling put
+        // a number in the file, which this same converter then refused to read back - so a manifest this
+        // plugin generated could not be loaded by this plugin. The spelling written is the one the spec and
+        // every manifest in the wild use ("type": "Texture"), and the read side accepts it case-insensitively.
         public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer)
             => serializer.Serialize(writer, ((FileAssetType)value).ToString());
     }

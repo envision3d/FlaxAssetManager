@@ -44,6 +44,7 @@ namespace FlaxAssetManager.UI
         private Button _removeSourceButton;
         private Button _editListFileButton;
         private Button _updatePluginButton;
+        private Button _generateManifestButton;
         private TextBox _searchBox;
         private Dropdown _typeFilter;
         private LabeledCheckBox _installedOnly;
@@ -313,6 +314,18 @@ namespace FlaxAssetManager.UI
                 TooltipText = "Only show assets from the selected source that are already installed.",
             };
             _installedOnly.CheckedChanged += _ => RebuildAssetList();
+            // The other half of this window. Installed packs come from a manifest, and the reason more
+            // people do not publish one is that writing it by hand is tedious; this button is the answer
+            // to that, and it belongs on this bar because a user browsing packs is exactly the person who
+            // wonders how a pack got here.
+            _generateManifestButton = new FlatButton("Generate from GitHub")
+            {
+                Parent = _topBar,
+                AnchorPreset = AnchorPresets.TopLeft,
+                Bounds = new Rectangle(620, 35, 170, 22),
+                TooltipText = "Turn a public GitHub repository into a manifest this plugin can install: it lists the repository's Flax assets, reads each one to find out what it is, and writes a JSON you can publish anywhere a URL reaches it.",
+            };
+            _generateManifestButton.Clicked += OnGenerateManifestClicked;
 
             // === Split (assets | details) ===
             _split = new SplitPanel(Orientation.Horizontal, ScrollBars.None, ScrollBars.None)
@@ -859,6 +872,21 @@ namespace FlaxAssetManager.UI
             Debug.Log($"FlaxAssetManager: opened source list '{path}' in the system editor.");
             if (_statusBar != null)
                 _statusBar.SetStatus($"Opened {Path.GetFileName(path)} in the system editor - click Refresh to apply changes.");
+        }
+
+        /// <summary>
+        /// Open the manifest generator. It is the plugin's window and not a child of this one: a scan
+        /// outlives browsing, so closing the browser must not take a running scan down with it.
+        /// </summary>
+        private void OnGenerateManifestClicked()
+        {
+            var plugin = global::FlaxAssetManagerEditor.FlaxAssetManagerEditor.Instance;
+            if (plugin == null)
+            {
+                _statusBar?.SetStatus("The manifest generator is not available in this editor session.");
+                return;
+            }
+            plugin.ShowGeneratorWindow();
         }
 
         /// <summary>

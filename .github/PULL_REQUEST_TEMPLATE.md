@@ -17,6 +17,9 @@ One or two paragraphs. What is the defect or the gap, and why this shape of fix?
       opens in the material editor with the expected nodes.
 - [ ] Closed the window mid-install / mid-preview: no console spam afterwards, no leaks.
 - [ ] Docs in the same commit (README, CHANGELOG, docs/*, AGENTS.md file map).
+- [ ] Manifest generator (`tools/manifest-gen-harness`): offline rules pass, and a live scan of a repository of
+      your choosing ends with `live: N passed, 0 failed` — required when anything in
+      `ManifestGeneratorService`, `FlaxAssetFormat`, `GitHubRepo`, `FlaxAssetTypeCatalog` or `PackNaming` moves.
 
 ## Notes for the reviewer
 
@@ -29,7 +32,7 @@ One or two paragraphs. What is the defect or the gap, and why this shape of fix?
 
 ## Decisions
 
-Does this settle, narrow, or contradict an entry in `docs/DECISIONS.md` (D1-D15)? If it adds a
+Does this settle, narrow, or contradict an entry in `docs/DECISIONS.md` (D1-D20)? If it adds a
 constraint the code depends on, it needs a D entry - name it in the PR body, then link the PR.
 
 Closes #

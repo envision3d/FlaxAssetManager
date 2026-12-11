@@ -23,7 +23,7 @@ namespace FlaxAssetManager.Core.Models
         [JsonProperty("homepageUrl", NullValueHandling = NullValueHandling.Ignore)]
         public string HomepageUrl { get; set; }
 
-        /// <summary>Canonical site of the original source of the assets this manifest catalogues - for
+        /// <summary>Canonical site of the original source of the assets this manifest catalogs - for
         /// attribution and reference. Not the manifest author's page (that is homepageUrl) and never used
         /// for fetching; see docs/MANIFEST_SPEC.md §3.</summary>
         [JsonProperty("website", NullValueHandling = NullValueHandling.Ignore)]

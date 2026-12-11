@@ -68,6 +68,26 @@ namespace FlaxAssetManager.Core.Services
         /// Exposed so the UI can hand the file to an external editor.
         /// </summary>
         public string SourcesJsonPath => _sourcesPath;
+        /// <summary>
+        /// A path inside this project written the way this plugin's own files are addressed - relative to
+        /// the project root, with forward slashes - because that is the spelling a source list, a
+        /// <c>Settings.json</c> destination, and a teammate's checkout all use. A path outside the project
+        /// is returned unchanged rather than rewritten with <c>..</c>: a string full of <c>..</c> is
+        /// misleading in a UI, and every path the plugin offers has just been written inside the project.
+        /// </summary>
+        public string RelativeToProject(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath))
+                return string.Empty;
+
+            var root = Path.GetFullPath(Globals.ProjectFolder ?? string.Empty);
+            var full = Path.GetFullPath(fullPath);
+            if (!GitSafety.IsUnderRoot(full, root))
+                return full;
+
+            var trimmed = full.Length > root.Length ? full.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar, '/') : string.Empty;
+            return trimmed.Replace(Path.DirectorySeparatorChar, '/').Replace('\\', '/');
+        }
 
         /// <summary>Origin label of the plugin's seed channel, so the log says where a source arrived from.</summary>
         private const string PluginSeedOrigin = "seed_sources.json (plugin)";

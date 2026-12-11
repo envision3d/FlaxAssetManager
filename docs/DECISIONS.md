@@ -160,7 +160,7 @@ are not wired)" to the status line, in the same accent colour as the "installs c
 number is recomputed per variant, because a variant can be the thing that carries the gloss map.
 
 Why a warning and not a silent skip: the material looks complete. A user who installed a 9-file
-Polyhaven set and sees baseColor/normal/roughness/metallic wired has no way to learn that the
+PBR set and sees baseColor/normal/roughness/metallic wired has no way to learn that the
 gloss, AO-in-Cavity, curvature and ID maps went nowhere, and will conclude the importer is broken
 when the render does not match the source's own viewer. Stating the limit is the cheap, honest fix.
 
@@ -837,3 +837,252 @@ source, it never rewrites one.
 The quoted logs name `$(PluginPath)/example_manifest.json`, the path from before the example manifest moved
 to `docs/example_manifest.json`; the macro expansion and the on-disk fetch they show are the same code path
 the moved path uses, unchanged.
+
+
+## D20 — Generating a manifest from a GitHub repository · **implemented (the window's layout is asserted; the buttons are not clicked through by a human yet)**
+
+Every line of this plugin up to now reads a manifest. Nothing wrote one, and that is the reason there is
+nothing to browse: writing `files[]` by hand - a URL, a relative path and a type for every asset, with the
+raw URL spelled correctly for each and the type guessed from a file name - is the part of publishing a pack
+that people skip. The generator exists to remove that work: paste a repository URL, get a manifest this
+plugin can install.
+
+**The decision that shapes the rest: a file is catalogued by reading the bytes of the URL that will be
+published for it.** Not by trusting the git listing, not by mapping extensions, not by assuming
+`raw.githubusercontent.com` serves the file. Before an entry is written the generator issues the same ranged
+GET (`bytes=0-127`) that a user's install would eventually issue, and that one request answers two questions
+at once: this URL resolves, and this file *is* what the entry will claim. Everything the manifest promises is
+something the generator has seen. The cost is one small request per asset - bounded by
+`MaxCatalogueFiles = 2000` files and `MaxConcurrency = 6`, the same width an install uses, for the same
+reason: the number of requests is a courtesy to the host.
+
+**URLs are pinned to a commit, never a branch.** A manifest carries a `version`, and an install compares
+against it; if the URLs behind it drifted when a branch moved, two manifests with the same version would
+describe different bytes, and "Update" would be a lie. So the request resolves the repository and ref once
+(`GET /repos/{o}/{r}/commits/{ref}`), and every published URL - raw or LFS - names the resulting SHA.
+
+**Git LFS is resolved at generation time, because a Flax repository on GitHub very often is LFS-stored.**
+For an LFS-managed `.flax` file, `raw.githubusercontent.com` returns a ~130-byte pointer, and the manifest
+would publish an entry that downloads text - the install then fails on a file that looks like a broken
+asset, far from the cause. So when a prefix begins with `version https://git-lfs.github.com/spec/v1`, the
+generator re-reads the same path on GitHub's LFS media host and publishes *that* URL only when it answers
+with non-pointer bytes; the real file size comes from the response's `Content-Range`, not from the git tree,
+which reports the pointer's size. A repository that serves pointers from both hosts gets the file refused,
+with the reason, rather than published broken.
+
+**No entry gets a guessed type.** A `.flax` file's type comes from its own header (the engine writes the
+asset type name into the file from storage version 8 up; older files carry none, so they are refused with
+that reason rather than guessed from the file name). Everything else - the sources a repository ships beside
+its built assets - is typed by an extension this plugin knows. `FlaxAssetTypeCatalog` maps the engine type
+names it has evidence for (`SkinnedModel` → `Model`, `MaterialInstance`/`HLSLMaterial` → `Material`,
+`MaterialFunction` → `MaterialNode`, `CubeTexture`/`SpriteAtlas` → `Texture`, ...) and refuses the rest with
+a named reason: no bucket in the format (`ParticleEmitter`, `FontAsset`), derived import data rather than
+authored content (`RawDataAsset`, `CollisionData`), or a type from a newer engine than this build knows.
+A manifest full of entries whose type was guessed from a path is a manifest that installs the wrong thing.
+
+**Nothing is skipped quietly.** Every blob the scan does not catalogue gets a one-line reason, and the
+window shows those reasons grouped and counted - `19 repository plumbing`, `6 no file type for a particle
+emitter` - because the question a publisher asks of that list is "is my catalogue complete", which is a
+question about reasons, not about the four-thousandth `.json`. The full per-file list goes to the log, so the
+summary is a reading aid and never a filter.
+
+**A loose image is judged with its folder.** A `.png` is normally a `Texture`, but a pack of images with PBR
+role names (`_albedo`, `_normal`, ...) is not a pile of textures - it is a material the plugin can build, and
+installing it as `MaterialTextures` is what makes the material pipeline run. So an image becomes
+`MaterialTextures` only when its name carries a recognised role *and* its folder holds no built asset; an
+image sitting beside a `.flax` material is that material's own texture, already used by something.
+
+**The document has to leave the machine, so that is the last step the UI owns.** A scan produces a JSON in
+memory; the window writes it to `Content/FlaxAssetManager/manifests/<source_id>.json` - beside the plugin's
+own settings, not inside an installed pack's folder, where uninstall pruning would eat it - refuses anything
+larger than `HttpStream.MaxManifestBodyBytes`, because a manifest the plugin itself cannot fetch is not a
+manifest, and offers two exits: copy to clipboard, or **Add as local source**, which registers the
+project-relative path (a source URL already accepts one) and fetches it, so an author can install their own
+pack and see it work before publishing anything. The rest - uploading the file somewhere a URL reaches it -
+is deliberately outside the plugin: publishing needs credentials, and credentials are a PRD non-goal.
+
+**Two serialization bugs surfaced only because something finally wrote a manifest.** `FileAssetTypeConverter`
+had `CanWrite => false`, so a written manifest carried `"type": 5` - and then failed to load with
+`Invalid FileAssetType: ''`, because the converter reads names and rejects numbers by design. `PackType` was
+annotated with a plain `StringEnumConverter`, which writes `"AssetPack"` while the spec and every manifest in
+the wild say `"assetPack"`. Both were invisible while the plugin only read manifests; both are fixed in the
+models, and the harness now round-trips the emitted document through the plugin's own reader.
+
+**Rejected:** **`git clone` / `git ls-tree` locally** (needs git and a checkout of a repository the user only
+pointed at, and produces paths, not proof that the published URL works); **typing by extension for `.flax`
+files** (the extension is the same for every asset type in the engine - the header or nothing); **publishing
+an unknown `.flax` type as `Material` because it came from a `Materials/` folder** (a folder name is not a
+type); **branch-pinned URLs** (above); **a publish button that pushes to GitHub** (auth, and a plugin that
+writes to a repository is a different risk surface than one that reads it); **a `sha256` in every generated
+entry** (the generator has 128 bytes of each file, not the file; writing a hash would mean downloading every
+asset, which is the install, not the catalogue - D11's hash policy stays open); **bundling or seeding a
+generated manifest** (D12: the plugin ships no catalog, and D19's seed channel is for the author's own
+published URL, not for output produced on someone's machine).
+
+**Blast radius:** new engine-free code - `Core/Utils/FlaxAssetFormat.cs` (header magic, storage version, the
+type name, LFS pointer detection), `Core/Utils/GitHubRepo.cs` (parse `owner/repo`/URL/`/tree/ref/path`, build
+raw/LFS/HTML URLs at a commit, encode a `.`-only segment as `%2E` so a path cannot silently become
+traversal), `Core/Utils/FlaxAssetTypeCatalog.cs`, `Core/Utils/PackNaming.cs` (ids, unique suffixes, file
+names), `Core/Services/ManifestGeneratorService.cs`, `Core/Services/GeneratedManifestStore.cs`; one new
+window (`UI/ManifestGeneratorWindow.cs`) with a Tools menu entry and a browser-window button; `HttpStream` grew
+`ReadPrefixAsync` + `PrefixReadResult` (and its retry helper now sends a `Range` for a prefix read);
+`SettingsService` grew `RelativeToProject`. Two model annotations changed, both of which make the plugin
+write what it can already read. Nothing in the install, material, uninstall or seeding paths changed.
+
+**Verified:** `tools/manifest-gen-harness` - a plain .NET harness that links the plugin's compatibility
+assembly, so the checks run the real `AssetSourceManager.ValidateManifest` rather than a copy of the rules -
+**194 offline assertions, 0 failures** (URL parsing and escaping, the header reader, the type catalog and its
+refusals, pack ids, the emitted shape through the plugin's validator, the skip summary) plus live scans of a
+public repository: a full-repository scan catalogued 130 files (27 Texture / 48 Material / 16 Model /
+39 Shader), served some files from the LFS host, `installs code` false, 18 live assertions passed; a
+folder-scoped scan with sources included and per-type grouping catalogued 93 files including 7 `Script` files,
+`installs code` **true**, 20 live assertions passed, and every spot-checked published URL downloaded as its
+asset type. Both build gates pass: the compat build against the 1.13.7012 editor assembly with
+`-warnaserror`, 0 warnings, and the engine's own builder on a host project (`Flax.Build -build`, 1.14.8001),
+which is the gate that matters for the editor's script build - the first version reached the editor with
+`error CS1069` on `new UTF8Encoding(false)` (a type forwarded to `System.Text.Encoding.Extensions`, which the
+engine's C# build does not reference) while the compat project, which references the whole framework, was
+happily clean.
+
+**The window opened blank, and screenshots could not have told me.** The report was "a blank window". Every control
+was constructed, `Visible = true`, non-zero bounds; the dump that settled it printed one panel at `(8,6,1740x1286)`
+— the skip-list `Panel(ScrollBars.Vertical)` with its opaque `Theme.BgAlt`, covering the whole client area from 6px
+below the top. `Margin`'s constructor is **`(left, right, top, bottom)`** (`Margin.cs:89`), and the window had passed
+every y into the *second* slot, so the panel's `Top` came from a `6` written as a right inset. Two more engine facts
+came out of the same dump, both measured rather than assumed: a bottom-anchored control is placed at
+`parentHeight + Offsets.Top` (so it needs a *negative* Top; its `Bottom` offset is not a margin the way `StretchAll`'s
+is), and assigning `Offsets` **squashes a `Height` set earlier in the initializer** — the status bar arrived 0px tall.
+Order, therefore: `AnchorPreset`, then `Offsets`, then `Height`.
+
+The fix is pinned by `Core/Tests/GeneratorWindowLayoutTest.cs` (`FLAX_AM_GEN_LAYOUT=1`, runs `-headless`): it builds
+the window and asserts the tree — every band non-empty and on-screen, the fields, actions, catalogue and list in
+non-overlapping bands, the skip list between the fields and the status bar. It reports **111 passed, 0 failed**. Its
+worth is a **negative control**: putting one `Margin` back the way it was turns the same run into **87 passed,
+24 failed** and names each control being covered (`the skip list does not cover the TextBox at y=36 (overlap 22px)`).
+D18's lesson generalises to windows, not just lists: `Visible` and a screenshot answer "is it there", only the tree
+answers "is it on top of something else".
+
+**Then: "the Open Repository button remains disabled."** Same window, different layer, and the control tree could
+not have told me — the button was laid out fine; nothing ever turned it on. It was constructed `Enabled = false` and
+the only code that set it true ran at the end of a scan, so on the window's first frame it was dead grey: precisely
+the moment you want to read the repository you are considering publishing from. The state also ignored the thing it
+acts on. So the button now follows the Repository field through `TextChanged`, enabling whenever the text parses,
+independent of `_scanning` (opening a browser cannot disturb a scan), and `ClearResult` no longer touches it — its
+predicate is the same parse the click handler runs, which is rule 14's rule restated: **one predicate between what a
+button promises and what the click does.** The layout check grew the assertions for it (type `owner/repo` → enabled,
+clear → disabled) and its own negative control: removing the `TextChanged` hook turns the run from **116/0** into
+**114/2**. Worth naming the difference in evidence: the blank window needed the *tree*, this one needed the
+*handler wiring* — a screenshot would have shown neither.
+
+**Then: "the text in the lower box overlaps itself."** Third layer of the same window. A skip row was ONE label
+holding two lines (the reason, then a few paths it covers) at a hand-written `Height = 30f` — shorter than two lines
+of caption text — and `ClipText` was off, deliberately, so a path would not be cut at its folder. So each row drew
+past the bottom of its box and into the row beneath. The `Margin` I had set on the rows to space them was doing
+nothing at all: `VerticalPanel` positions children from `Height + Spacing` and never reads the child's `Margin`
+(`VerticalPanel.cs:65`).
+
+What I did not do is pick a bigger number. Two ways of getting the height from the text were tried and both were
+rejected by measurement: `Label.AutoHeight` produced **`∞`** heights and **`NaN`** positions for a label that
+stretches horizontally inside a scroll panel, and calling the engine's own layout (`Font.MeasureText`) from the
+scan's main-thread callback returned `∞` for a single `"Ag"` — the editor's font answers `∞` before it has ever been
+drawn with, so a "measured" height was the fallback with an infinity in it. The rows are therefore **one label per
+line**, each at the height `TextLabelStyle.Caption` gives a line (the same height every other caption line in this UI
+uses), with `ClipText` on so a line too wide is cut rather than laid over its neighbour. Overlap is now impossible by
+construction instead of impossible by arithmetic.
+
+The honest gap this leaves: **whether the text fits the font is not verifiable headless**, and a check that quietly
+skips a thing is worse than one that admits it — so the check logs `caption line height is not measurable in this
+session (∞px) - the fits check below is skipped` when the font has not been initialized, and runs the fits assertions
+when it has. The structural assertions run either way (rows stack in order, each row is one line, the list is as
+tall as its rows): **158 passed, 0 failed**; put the two lines back into one 30px label and it reports **132 passed,
+6 failed**, naming each row (`skip row 0 is one line, not 2`).
+
+**Then: clicking "Write manifest file" threw.** `Could not find file '…/manifests/octocat.example-repo.json'`
+out of `System.IO.FileInfo.get_Length()`, inside `Window.OnMouseUp`. The stack pointed at my own status line, but the
+fault was two files away: `GeneratedManifestStore.TryWrite` created the folder, filled in its out-parameters and
+returned `true` — the `File.WriteAllText` call was gone, lost when the encoding argument was stripped to fix the
+`CS1069`. So the UI reported a write that had not happened, enabled *Add as local source* and *Open file*, and the
+user found out one click later.
+
+The exception was the least interesting part. The method's contract — `true` means "the manifest is at `fullPath`" —
+was unenforced, and nothing in the plugin's test surface could see it: every offline rule works on strings in memory,
+and this is a promise about the filesystem. So the fix is not the missing line alone. `TryWrite` now writes and then
+**reads the file back** (does it exist, are the bytes on disk the bytes handed in) and refuses with a reason
+otherwise; the status line reports the size from that read-back count, so the UI no longer opens a `FileInfo` on a
+path it merely hopes exists. The contract is enforced by the code that makes it, which is the only place a caller can
+not get it wrong.
+
+And the class moved into the harness: `OfflineGeneratedManifestStoreRules` runs it against a temp project in plain
+.NET — real writes, the absolute and project-relative spellings resolved back to the same file (that relative string
+is what a source list gets, so it is load-bearing), one file after a regenerate, no BOM, oversize refused with
+nothing left behind, a `../../evil` source id contained, every refusal leaving no file. **218 passed, 0 failed**;
+the negative control is the shipped bug itself — write commented out *and* the read-back guard disabled so it still
+returns `true` — which gives **194 passed, 5 failed** naming the missing path. Fourth bug in this window, fourth
+different kind of evidence: the tree for layout, the handler wiring for state, the row shape for text metrics, and the
+filesystem for a promise about files.
+
+**Then: "can a user download one asset at a time?"** They could not. Three groupings existed and all three decided
+how many packs to make by *partitioning the scan* — by folder, by type, as one — while the question was about the
+granularity of a **download**: a user browsing a repository of loose assets wants one material, not that folder,
+not "all materials", and certainly not the whole repository. Install is per pack, so per-asset choice means
+per-asset packs, and the only real decision is what "an asset" is when the files disagree.
+
+**The unit is the asset, not the file.** The tempting implementation — one pack per file — is a lie of granularity:
+it offers `brick_roughness_4k.png` as a download, and a lone roughness map is not a thing anyone can install. It is
+not a material (the material builder keeps the first texture per role, so the generated surface would be one box
+wide), and installing three packs to get one usable texture set is worse than not offering the choice. So the unit
+is *same folder + same stem*, where the stem is the file name with the **role token removed** and nothing else
+removed — `MaterialRoleDetector.SetStemOf`, because that class already owns the answer to "which part of this name
+is the role" and a second copy of that knowledge would eventually disagree with it. `brick_albedo`, `brick_normal`,
+`brick_rough` are one entry. `brick_albedo_4k` and `brick_albedo_2k` are two: a tier is not a role, and 2k against
+4k is exactly the choice a user on a laptop wants to make. A built asset joins the entry of the maps named after it
+(`Rock.flax` + `Rock_Normal.png`), because those bytes are one asset by any reading.
+
+Two consequences that were not obvious until they were tested. **Case:** `Rock_Normal.png` and `rock_albedo.png` are
+one asset in any repository, so the grouping key is lower-cased — but the *id* and the *name* keep the author's
+casing, because an id that folds case renames an entry whenever the tree order picks a differently-cased first file.
+**Repetition:** one entry per asset multiplies names, and repositories repeat names (`thumb.flax` is everywhere),
+so a pack id carries its folder (`Wood_thumb`) and a repeated name says which folder it is in (`thumb (Wood)`) —
+the folder the scan was scoped to is left out, because every row would then carry the same suffix and say nothing.
+
+Verified where the decision lives: `OfflinePerAssetRules` builds a 10-file catalogue — a material, four of its maps
+(one differing only in case), two 4k maps, one 2k map, a model, and two `thumb.flax` in different folders — and
+asserts the collapse to 6 entries, the tiers apart, paths bare, ids unique and readable, categories right, and the
+other three groupings unmoved: **243 passed, 0 failed**. Two negative controls, one per half of the decision:
+per-file identity gives 10 entries where 6 were asked for (3 failures), and measuring paths from the scan folder
+instead of the asset's own folder re-creates the folder grouping's double-prefix bug one level down (1 failure,
+naming the path). A live `--group=asset` scan of a large engine content folder (thousands of blobs, LFS-backed
+content) gave 67 entries with zero duplicate names. And because a picker index reaches a service enum through a `switch` with a `default`
+arm, which degrades silently, the window's check now asserts the four items map one-to-one onto the four groupings:
+remove the `Each asset` arm and it reports **2 failed**, naming both the arm and the neighbour it collapsed onto.
+
+**A QA pass then broke the set rule with real filenames.** The rules above were written against names I invented
+(`brick_albedo`), which is how a naming rule gets 250 green checks and still ships a wrong material. Pointed at the
+PBR sets already on this machine, two defects appeared — one of them predating this feature entirely.
+
+`MaterialRoleDetector` took the **first** role token it found. Real conventions write `<set>_<role>_<tier>`, and set
+names routinely contain a role word, so `metal_plate_roughness_4k.jpg` matched `metal` at position 0 and was
+catalogued as a **Metallic** map — the generated material would wire a roughness image into the Metalness input,
+and nothing downstream would look wrong, which is the worst kind of wrong: silent, and discovered as "the material
+looks odd" months later. The same leftmost-match rule fed the new grouping its poison: the stem came out
+`plate_roughness_4k`, so one material's maps became five entries — exactly the single-map entry the set rule exists
+to prevent, re-created by the code underneath it.
+
+The fix is positional, not lexical: the **rightmost** role token wins, because in `<set>_<role>_<tier>` the role is
+the token nearest the tier, while a set's name may contain role words anywhere. The second defect was adjacent: a
+qualifier hanging off the role survived removal, so a set shipping its normal map per graphics API (`nor_dx`,
+`nor_gl`, `normal_directx`) produced `dirt_dx_2k` and `dirt_gl_2k` as separate stems. Qualifiers (`map`, `dx`,
+`gl`, `d3d`, `ogl`, `opengl`, `directx`) now go with the role — **on the tail only**, because that is where every
+convention that carries one puts it, and a set genuinely named `wall_gl` keeps its name.
+
+Both are recorded as rules over names shaped like real ones (`OfflineRealNamingRules`), including the grouping
+consequence (two materials in a folder → two entries, each a complete set), and the shipped behaviour is the
+negative control: first-token matching with no qualifier stripping reproduces **6 failures** that print every bad
+stem. Offline now totals **254 passed, 0 failed**; live is unchanged (same catalogue, identical per-type counts),
+and that live scan contributed one merge worth naming — `IconsAtlas.flax` and `IconsAtlas.psd` in one entry, since
+a built asset and the source named after it are one thing. The habit to keep: when a rule reads a filename, test it
+against filenames you did not write.
+
+**Still not verified:** that a human has clicked the window through in a running GUI editor — scan → write →
+Add as local source → install, and an LFS-backed repository installed from a generated manifest. The layout is now
+asserted; the flow is not.

@@ -52,6 +52,7 @@ copying files into the right folders, and hand-wiring a material graph.
 | G6 | Strict, fail-fast validation of remote input. No silent fallbacks, no half-installs: a pack that fails validation is not installed. |
 | G7 | A removal is a removal: uninstall deletes what the install produced — downloaded files, imported model assets, the generated material — not just a bookkeeping entry. |
 | G8 | Clean layering (Models / Services / UI) so a change stays in one place. |
+| G9 | Publishing is not a handwriting exercise. The plugin can generate a manifest from a repository the user points at, and it publishes only what it has actually read — so the supply side grows without lowering the bar G6 holds on the way in. |
 
 ## 3. Non-Goals (explicitly out of scope)
 
@@ -63,6 +64,9 @@ copying files into the right folders, and hand-wiring a material graph.
   explicitly confirm (it compiles into their project).
 * Package/cooker integration, runtime asset streaming, multiplayer.
 * A general-purpose package manager with a lockfile, transitive dependencies, or semver ranges.
+* Publishing on the user's behalf — uploading, pushing, or hosting anything the generator produced. The
+  plugin has no credentials and takes none (see the first bullet); a generated manifest is a file, and
+  hosting it is the author's act.
 
 ## 4. Users & Use-Cases
 
@@ -95,6 +99,12 @@ without hand-assembling them from git URLs and forum threads.
   the plugin itself provides - no third-party URL, no default source (D12) - a project declines that channel
   with `pluginSeed: false`, and a seeded source is fetched, validated and code-install-gated like a typed URL
   (D19).
+* **UC9 — Publish a pack from a repository.** A content author pastes a repository URL and the plugin lists
+  its Flax assets, works out what each one is by reading the file at the URL it will publish, and writes a
+  manifest they can upload — with the commit pinned into every URL, Git LFS content served from the host that
+  actually delivers it, and an explicit reason for everything it left out. It installs nothing and uploads
+  nothing; the author can install their own generated pack from the local file first, to see it work. The
+  output is a manifest like any other and is judged by the same validation (D20).
 
 ## 5. Product rules the implementation is built around
 
@@ -136,4 +146,5 @@ The plugin is done, from a product standpoint, when:
 Open decisions with recommendations live in [`docs/DECISIONS.md`](docs/DECISIONS.md) — that file, not
 this one, is where "what next" is tracked. The standing product-level items there today: role
 coverage for gloss/cavity maps (D5), `sha256` policy for published catalogs and which sources are
-advertised (D11, D12), and the fate of the vendored UI kit (D10).
+advertised (D11, D12), the fate of the vendored UI kit (D10), and the generator's GitHub behaviour
+without a token — rate limits cap how often a large repository can be rescanned (D20).

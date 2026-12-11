@@ -48,6 +48,11 @@ publishing a URL.
   pack, and removes the install record.
 * **Open website / edit source list** — the selected manifest's website opens in your browser, and
   the source list opens in your OS text editor (files inside the project only; see safety limits).
+* **Generate a manifest from a GitHub repository** — `Plugins → Flax Manifest Generator` (or the **Generate from
+  GitHub** button): point it at a repository and it lists its Flax assets, identifies each one from the bytes at
+  the URL it will publish, and writes a manifest you can upload. URLs are pinned to a commit, Git LFS content is
+  published from the host that actually serves it, and everything it leaves out is listed with a reason. The
+  plugin installs nothing and uploads nothing (see *Authoring and hosting your own manifests*).
 
 ## Install
 
@@ -59,7 +64,7 @@ In the Flax editor: **Tools → Plugins → Clone Project**, and in the popup fi
 Press **Clone**. The editor clones into `Plugins/FlaxAssetManager`, adds the plugin's `.flaxproj` to
 your project's `References` itself, and reports *“FlaxAssetManager has been successfully cloned.
 Restart editor for changes to take effect.”* Restart the editor, then open
-**Tools → Flax Asset Manager**.
+**Plugins → Flax Asset Manager**.
 
 Notes on that flow (it is the engine's own [Plugins window](https://docs.flaxengine.com/manual/scripting/plugins/plugins-window.html)):
 
@@ -277,11 +282,8 @@ well, as `$(PluginPath)/docs/example_manifest.json`.
 
 This plugin ships **no** third-party manifests - only `docs/example_manifest.json`, which demonstrates every
 file type and `archivePack` with placeholder URLs (`example_index.json` in the plugin root shows the index
-shape), and the plugin's own `seed_sources.json`, whose seed list names its author's hosted index. A source
-is nothing but a URL to a manifest JSON, so a catalog is simply whatever you publish:
-simply whatever you publish:
-every file type and `archivePack` with placeholder URLs. A source is nothing but a URL to a manifest
-JSON, so a catalog is simply whatever you publish:
+shape), and the plugin's own `seed_sources.json`, whose seed list names its author's hosted index. A source is
+nothing but a URL to a manifest JSON, so a catalog is simply whatever you publish:
 
 1. Write the JSON — the format is specified in [docs/MANIFEST_SPEC.md](docs/MANIFEST_SPEC.md). The
    plugin validates it on load and rejects the **whole manifest** at the first violation (ids,
@@ -292,6 +294,29 @@ JSON, so a catalog is simply whatever you publish:
 4. Ship it with a plugin: list that URL in the plugin's `seed_sources.json` and every project that installs
    the plugin starts with the source registered - applied once per URL, and declined by a project that puts
    `pluginSeed: false` in its own `Settings.json` (see *Seeding the source list*).
+
+**Step 1 can be a button.** `Plugins → Flax Manifest Generator` writes the JSON for a repository you point it
+at: it lists the repository's Flax assets and identifies each one by reading the first bytes **through the very
+URL it is about to publish**, so an entry means *this URL resolves and this file is this asset type* - never a
+guess from a file name or a folder. Every URL names a **commit SHA** rather than a branch (the manifest
+carries a `version`, so the bytes behind it must not move), a repository stored with **Git LFS** is published
+from GitHub's LFS media host (the raw host would serve a pointer, and the install would fail on what looks
+like a corrupt asset), and a file it does not catalogue is listed with a **reason** - the grouped reasons tell
+you whether the catalogue is complete. Group by repository folder, by asset type, as one pack, or **one entry
+per asset** so a user can install a single thing and leave the rest (the maps of one material stay one entry — a
+lone roughness map is neither installable nor a material — while 2k and 4k stay separate downloads); skip the
+loose sources (textures, shaders, `.cs`) unless you want them, in which case the summary says the pack installs
+code. Then:
+
+* **Write manifest file** — into `Content/FlaxAssetManager/manifests/`, in your project, ready to commit or
+  upload (continue at step 2 above).
+* **Add as local source** — registers that file as a source and fetches it, so you can **Install** your own
+  pack and see whether it works before you publish anything.
+* **Copy JSON** — for a commit, an issue, or a chat.
+
+What it will not do: publish a `pluginProject` or `archivePack` pack, invent a `sha256` it has not computed
+(it reads the head of each file, not the whole file), or upload anything anywhere - it has no credentials, and
+hosting stays your act. See `docs/MANIFEST_SPEC.md` (*Generating a manifest*) for what the output guarantees.
 
 **A master manifest** — a manifest with `"manifestKind": "index"` and `"entries": [...]` links *other*
 manifests instead of listing assets (`example_index.json` in the plugin root is a working shape). Add the
@@ -374,6 +399,12 @@ Strict rules: raw asset files only (`.cs` is the only allowed `Script` extension
   Every post-download update is marshalled to the editor's main thread (D3), but that marshalling has
   had no manual QA pass on a real editor build yet — report anything flaky around install/preview.
 * Source URLs are fetched over plain HTTPS with no authentication support.
+* The manifest generator reads **public repositories only, unauthenticated** (same rule as source URLs), so
+  GitHub's rate limit applies to the file listing: a large repository takes a while to scan, and rescanning one
+  soon after can be refused until the limit resets. It reads at most 2,000 assets per scan and says so when it
+  stopped at that limit. A generated manifest publishes no `sha256` — it reads the head of each file, not the
+  file — and every URL is pinned to a commit, so republishing means scanning again and raising the version
+  (see `docs/DECISIONS.md` D20).
 * Installing a texture pack builds the material by driving the editor's Visject surface headlessly
   (it spawns real material nodes, on the editor's main thread). Open the generated
   `M_<packId>.flax` in the Material Editor to inspect what it built.

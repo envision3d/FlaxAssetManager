@@ -6,7 +6,12 @@ namespace FlaxAssetManager.Core.Models
     /// <summary>
     /// How an asset pack should be installed.
     /// </summary>
-    [JsonConverter(typeof(StringEnumConverter))]
+    // camelCase, because that is the spelling the manifest format documents and every manifest in the
+    // wild uses ("packType": "assetPack"): a default StringEnumConverter would write "AssetPack", which
+    // this plugin reads back fine but a hand-written manifest and a generated one should not disagree. A
+    // serializer cannot override a converter that sits on the enum itself, so the choice belongs here.
+    // Reading is unaffected: the converter still matches a name case-insensitively.
+    [JsonConverter(typeof(StringEnumConverter), true)]
     public enum PackType
     {
         /// <summary>
